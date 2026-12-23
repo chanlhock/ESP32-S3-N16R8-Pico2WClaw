@@ -56,6 +56,9 @@ On ESP32-S3 N16R8, the Micropython code would run an autonomous Agentic AI which
 - communicate with MacBook Air 2017 through Thonny serial CLI.
 - Accepts command from Telegram bot to turn ON or OFF onboard LED and do other stuffs
 - OLED SSD1306 8 lines display setable through Telegram bot message to LLM
+- Agent primary LLM uses DeepSeek LLM model, fallback is Gemini LLM.
+- LLM response voice playback uses either local server Kokoro TTS or DeepSeek TTS.
+- TTS can be set to false in config.py file or through serial cli and Telegram command.
 
 Pico2WClaw Agentic Agent Hardware Schematic Diagram:
 <p float="left">
