@@ -35,6 +35,7 @@ It takes in prompt from Telegram bot and then sent to Deepseek LLM through API, 
 I have ported from Raspberry Pi Pico 2 W's Pico2WClaw to ESP32-S3 N16R8.
 
 More detail information about the original Pico2WClaw can be found at:
+https://github.com/chanlhock/Pico2WClaw
 
 ## :computer: Development Platform
 I have tested on ESP32-S3 N16R8 running Thonny.
