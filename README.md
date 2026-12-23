@@ -44,15 +44,15 @@ I have tested on ESP32-S3 N16R8 running Thonny.
 
 On ESP32-S3 N16R8, the Micropython code would run an autonomous Agentic AI which:
 - pin assigned below:
-	- GPIO8 -> SDA (SSD1306 OLED)
-	- GPIO9 -> SCL (SSD1306 OLED)
-	- GPIO48 (Onboard LED)
-	- GPIO10 (Buzzer)
- - GPIO2 (DHT11)
- - GPIO5 (BCLK MAX98357A)
- - GPIO6 (LRC MAX98357A)
- - GPIO7 (DIN MAX98357A)
- - MAX98357A SD must tie to 3.3V on the board
+	 - GPIO8 -> SDA (SSD1306 OLED)
+	 - GPIO9 -> SCL (SSD1306 OLED)
+	 - GPIO48 (Onboard LED)
+	 - GPIO10 (Buzzer)
+  - GPIO2 (DHT11)
+  - GPIO5 (BCLK MAX98357A)
+  - GPIO6 (LRC MAX98357A)
+  - GPIO7 (DIN MAX98357A)
+  - MAX98357A SD must tie to 3.3V on the board
 - communicate with MacBook Air 2017 through Thonny serial CLI.
 - Accepts command from Telegram bot to turn ON or OFF onboard LED and do other stuffs
 - OLED SSD1306 8 lines display setable through Telegram bot message to LLM
