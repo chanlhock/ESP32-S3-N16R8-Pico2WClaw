@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-<i>Embedded AI agent is useful with the right SKILLS.</i><br><br>
+<i>Embedded AI agent is useful when you give it the right SKILLS.</i><br><br>
 &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp;
 &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp;
 &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp;
