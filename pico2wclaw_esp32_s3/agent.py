@@ -1,5 +1,5 @@
 #######################################################################################
-# Python program for tiny MicroPython based Autonomous AI Agent in ESP32 S3 Super Mini
+# Python program for tiny MicroPython based Autonomous AI Agent in ESP32 S3 
 #
 # Copyright (c) 2026 Bernard Chan
 # chanlhock@gmail.com

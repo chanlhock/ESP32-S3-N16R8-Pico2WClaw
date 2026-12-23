@@ -1,5 +1,5 @@
 #######################################################################################
-# Python program for tiny MicroPython based Autonomous AI Agent in ESP32 S3 Super Mini
+# Python program for tiny MicroPython based Autonomous AI Agent in ESP32 S3 
 #
 # Copyright (c) 2026 Bernard Chan
 # chanlhock@gmail.com
@@ -7,6 +7,7 @@
 # Date           Author          Notes
 # 24/11/2026     Bernard Chan    Initial release
 # 15/12/2026     Bernard Chan    Ported from RPi Pico 2 W to ESP32 S3 Super Mini
+# 23/12/2026     Bernard Chan    Ported from ESP32 S3 Super Mini to ESP32-S3 N16R8
 #
 # Description: OLED + buzzer UI for the ESP32-S3 Super Mini.
 #              OLED I2C is wired to GPIO8 (SDA) and GPIO9 (SCL), address 0x3C.

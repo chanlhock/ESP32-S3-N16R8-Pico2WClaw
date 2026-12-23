@@ -1,5 +1,5 @@
 #######################################################################################
-# Python program for tiny MicroPython based Autonomous AI Agent in ESP32 S3 Super Mini
+# Python program for tiny MicroPython based Autonomous AI Agent in ESP32 S3 
 #
 # Copyright (c) 2026 Bernard Chan
 # chanlhock@gmail.com
@@ -8,6 +8,7 @@
 # 24/11/2026     Bernard Chan    Initial release
 # 15/12/2026     Bernard Chan    Ported from RPi Pico 2 W to ESP32 S3 Super Mini
 # 17/12/2026     Bernard Chan    Implemented Deekseek TTS for agent's LLM response
+# 23/12/2026     Bernard Chan    Ported from ESP32 S3 Super Mini to ESP32-S3 N16R8
 #
 # Description: Cloud text-to-speech helper for Pico2WClaw on ESP32-S3.
 #              This module is intentionally independent of agent.py so it can be

@@ -1,17 +1,34 @@
 #######################################################################################
-# Local Kokoro TTS backend for Pico2WClaw (ESP32-S3).
+# Python program for tiny MicroPython based Autonomous AI Agent in ESP32 S3 
 #
-# Strict local-only backend. When the Kokoro backend is selected, this class POSTs text to
-# the Mac Kokoro server (/Users/bernard/mac-tts/server.py) and streams the raw
-# 24 kHz / 16-bit / mono PCM to the MAX98357A on GPIO 5/6/7.
+# Copyright (c) 2026 Bernard Chan
+# chanlhock@gmail.com
 #
-# Based on text_local_tts.py (the tested standalone script), refactored into an
-# importable class so agent.py and boot2.py can use it without that script's
-# top-level Wi-Fi/I2S setup. No hardware is touched at import time.
+# Date           Author          Notes
+# 24/11/2026     Bernard Chan    Initial release
+# 15/12/2026     Bernard Chan    Ported from RPi Pico 2 W to ESP32 S3 Super Mini
+# 17/12/2026     Bernard Chan    Implemented Deekseek TTS for agent's LLM response
+# 22/12/2026     Bernard Chan    Implemented local server Kokoro TTS for agent's
+#                                LLM response
+# 23/12/2026     Bernard Chan    Ported from ESP32 S3 Super Mini to ESP32-S3 N16R8
 #
-# This module does NOT fall back to DeepSeek. If the Mac server or I2S playback
-# fails, speak() returns False and the caller should leave TTS off / text-only.
-#######################################################################################
+# Description: Local Kokoro TTS backend for Pico2WClaw (ESP32-S3).
+#
+#              Strict local-only backend. When the Kokoro backend is selected,
+#              this class POSTs text to the Kokoro local server and streams the raw
+#              24 kHz / 16-bit / mono PCM to the MAX98357A on GPIO 5/6/7.
+#
+#              This module does NOT fall back to DeepSeek. If the local server or
+#              I2S playback fails, speak() returns False and the caller should leave
+#              TTS off / text-only.
+#
+# kokoro_tts_local.py is licensed under the GNU General Public License v3.0
+# Permissions of this strong copyleft license are conditioned on making
+# available complete source code of licensed works and modifications,
+# which include larger works using a licensed work, under the same
+# license. Copyright and license notices must be preserved. Contributors
+# provide an express grant of patent rights.
+##############################################################################################################################################################################
 
 import network
 import socket
