@@ -43,7 +43,7 @@ except ImportError:
     Pin = None
 
 try:
-    # Reuse the existing sanitizer sI2S_BCLKo local and cloud TTS get the same text handling.
+    # Reuse the existing sanitizer so local and cloud TTS get the same text handling.
     from deepseek_tts import sanitize_text as _sanitize_text
 except Exception:
     _sanitize_text = None
@@ -54,16 +54,12 @@ CHUNK_SIZE = 1024
 TRAILING_SILENCE = 2048
 DEFAULT_HOST = "192.168.0.10"
 DEFAULT_PORT = 8000
-DEFAULT_VOICE = "zf_001"
+DEFAULT_VOICE = "zf_xiaobei"
 DEFAULT_LANG = "cmn"
 DEFAULT_SPEED = 1.0
 DEFAULT_MAX_CHARS = 2000
 DEFAULT_TIMEOUT = 30.0
-# The local Kokoro server spends minutes synthesizing long text before it sends
-# the first byte.  Do not let a short generic timeout cut a legitimate long
-# request off mid-generation; 600 s covers an idle full-length request plus an
-# earlier request the device abandoned.
-LONG_TEXT_TIMEOUT = 600.0
+LONG_TEXT_TIMEOUT = 120.0
 DEFAULT_IBUF = 65536
 
 
@@ -206,7 +202,6 @@ class KokoroTTS:
         self.speed = DEFAULT_SPEED if speed is None else float(speed)
         self.max_chars = DEFAULT_MAX_CHARS if max_chars is None else int(max_chars)
         self.timeout = DEFAULT_TIMEOUT if timeout is None else float(timeout)
-        # Short replies should fail fast; long ones get the 600 s budget.
         self.short_timeout = self.timeout if short_timeout is None else float(short_timeout)
         self.sample_rate = int(sample_rate)
         self.ibuf = int(ibuf)
@@ -221,6 +216,8 @@ class KokoroTTS:
 
         self._carry = bytearray()
         self._buf = bytearray()
+        self._rx_buf = bytearray(CHUNK_SIZE)
+        self._rx_mv = memoryview(self._rx_buf)
         self._eof = False
         self._audio_started = False
 
@@ -234,6 +231,10 @@ class KokoroTTS:
             self.addr = socket.getaddrinfo(self.host, self.port)[0][-1]
         raw = socket.socket()
         raw.settimeout(self.timeout)
+        try:
+            raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except Exception:
+            pass
         raw.connect(self.addr)
         self.sock = raw
 
@@ -246,7 +247,6 @@ class KokoroTTS:
             self.sock = None
 
     def _send(self, data):
-        # sendall is the common path; MicroPython sockets also expose write().
         if hasattr(self.sock, "sendall"):
             self.sock.sendall(data)
         else:
@@ -272,12 +272,9 @@ class KokoroTTS:
     def _ensure_timeout(self, text):
         """Keep the socket open long enough for the requested text length."""
         if len(text) > 1000:
-            # A long Kokoro request can take minutes before the first byte.
             if self.timeout < LONG_TEXT_TIMEOUT:
                 self.timeout = LONG_TEXT_TIMEOUT
         else:
-            # Short replies should fail fast instead of holding a speaker
-            # request for a full long-text timeout.
             self.timeout = self.short_timeout
         if self.sock is not None:
             try:
@@ -344,24 +341,38 @@ class KokoroTTS:
             if self._buf:
                 take = min(len(self._buf), remaining)
                 data = self._buf[:take]
-                # MicroPython bytearrays reject slice deletion; reassign instead.
                 self._buf = self._buf[take:]
                 remaining -= take
+                if not self._process_data(data, sink, max_bytes):
+                    return False
             else:
+                to_read = min(CHUNK_SIZE, remaining)
                 try:
-                    n = self.sock.recv(min(CHUNK_SIZE, remaining))
+                    nread = self.sock.recv_into(self._rx_mv[:to_read], to_read)
+                except AttributeError:
+                    try:
+                        chunk = self.sock.recv(to_read)
+                        nread = len(chunk)
+                        if nread:
+                            self._rx_buf[:nread] = chunk
+                    except OSError as e:
+                        print("TTS: stream read failed:", e)
+                        return False
                 except OSError as e:
                     print("TTS: stream read failed:", e)
                     return False
-                if not n:
+
+                if not nread:
                     print("TTS: stream ended early")
                     return False
-                data = n
-                remaining -= len(data)
 
-            if not self._process_data(data, sink, max_bytes):
-                return False
+                remaining -= nread
+                if not self._process_data(self._rx_mv[:nread], sink, max_bytes):
+                    return False
 
+        return True
+
+    def _flush_carry(self, sink=None):
         if self._carry:
             if sink is None:
                 # Complete a possible odd final frame with one zero sample.
@@ -369,7 +380,6 @@ class KokoroTTS:
             else:
                 sink.extend(self._carry)
             self._carry = bytearray()
-        return True
 
     def _read_chunked(self, sink=None, max_bytes=None):
         while True:
@@ -387,7 +397,7 @@ class KokoroTTS:
             try:
                 chunk_len = int(size_part, 16)
             except ValueError:
-                print("TTS: bad chunk size")
+                print("TTS: bad chunk size:", repr(size_line[:32]))
                 self._close_http()
                 return False
             if chunk_len == 0:
@@ -395,14 +405,18 @@ class KokoroTTS:
                     trailer = self._readline()
                     if not trailer or trailer == b"":
                         break
+                self._flush_carry(sink)
                 return True
             if not self._read_exact(chunk_len, sink, max_bytes):
                 self._close_http()
                 return False
+            # Consume the mandatory trailing \r\n that terminates every HTTP chunk
+            self._readline()
 
     def _read_and_play(self, sink=None, max_bytes=None):
         self._carry = bytearray()
         self._buf = bytearray()
+        self._eof = False
 
         status_line = self._readline()
         if not status_line:
@@ -463,6 +477,8 @@ class KokoroTTS:
                 self._close_http()
                 return False
             ok = self._read_exact(content_length, sink, max_bytes)
+            if ok:
+                self._flush_carry(sink)
 
         if ok and sink is None:
             # Flush trailing silence so the last syllable is not cut off.

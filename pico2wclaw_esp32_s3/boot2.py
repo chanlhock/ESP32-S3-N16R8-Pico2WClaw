@@ -247,6 +247,7 @@ def main():
                 print("[boot] Telegram poller failed:", e2)
                 
     speak_boot("主人你好，我是小飞虾",3)  # Agent is ready for command
+    speak_boot("Warm summer sun, Shine kindly here, Warm southern wind, Blow softly here. Green sod above,Lie light, lie light. Good night, dear heart, Good night, good night.",3)  # Agent is ready for command
     agent.serial_loop()
     agent.stop()
     # Wait briefly for the Telegram worker thread to actually exit.
