@@ -49,12 +49,10 @@ On ESP32-S3 N16R8, the Micropython code would run an autonomous Agentic AI which
 	- GPIO48 (Onboard LED)
 	- GPIO10 (Buzzer)
  - GPIO2 (DHT11)
- For I2S to MAX98357A
- - GPIO5 (BCLK)
- - GPIO6 (LRC)
- - GPIO7 (DIN)
- Note: SD must tie to 3.3V on the board
-
+ - GPIO5 (BCLK MAX98357A)
+ - GPIO6 (LRC MAX98357A)
+ - GPIO7 (DIN MAX98357A)
+ - MAX98357A SD must tie to 3.3V on the board
 - communicate with MacBook Air 2017 through Thonny serial CLI.
 - Accepts command from Telegram bot to turn ON or OFF onboard LED and do other stuffs
 - OLED SSD1306 8 lines display setable through Telegram bot message to LLM
