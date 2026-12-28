@@ -1,9 +1,7 @@
 # :mouse: ESP32-S3-N16R8-Pico2WClaw
 
-# Welcome to Pico2WClaw
-
 <p align="center">
- <img src="resources/pico2wclaw-logo.png" width="400">
+ <img src="resources/esp32pico2wclaw-logo.png" width="400">
 </p>
 
 <p align="center">
