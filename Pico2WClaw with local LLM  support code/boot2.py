@@ -7,7 +7,7 @@
 # Date           Author          Notes
 # 24/11/2026     Bernard Chan    Initial release
 # 15/12/2026     Bernard Chan    Ported from RPi Pico 2 W to ESP32 S3 Super Mini
-# 23/12/2026     Bernard Chan    Ported from ESP32 S3 Super Mini to ESP32-S3 N16R8
+# 23/12/2026     Bernard Chan    Ported from ESP32 S3 Super Mini to ESP32-S3 N16R8blic
 #
 # Description: Boot script for Pico2WClaw on the ESP32-S3 Super Mini.
 #              Runs on power-up / reset. Connects to WiFi and starts
@@ -28,6 +28,9 @@ import utime
 from machine import Pin
 
 import config
+import neopixel
+
+from config import LED_PIN
 
 # Capture the on-device config.py text so /exit can rewrite watchdog flags.
 
@@ -170,8 +173,12 @@ def main():
     # ---- End watchdog logging ----
 
     # Onboard LED (GPIO48 on ESP32-S3 Super Mini)
-    led = Pin(48, Pin.OUT)
-    led.on()
+    # Set onboard LED to GREEN and turn ON
+    pin = machine.Pin(LED_PIN, machine.Pin.OUT)
+    np = neopixel.NeoPixel(pin, 1)
+    np[0] = (0, 50, 0)
+    np.write()
+    
     # Initialise display + buzzer (non-fatal if missing)
     from display import boot_splash, set_status, clear
     clear()
@@ -200,8 +207,10 @@ def main():
     # Log a WDT reset if this boot was caused by the watchdog
     _log_wdt_reset()
 
-    led.off()
-
+    # Set onboard LED to OFF 
+    np[0] = (0, 0, 0)
+    np.write()
+    
     # Start agent
     from agent import Agent
     agent = Agent()
@@ -257,8 +266,9 @@ def main():
         except (ImportError, OSError) as e:
             print("[boot] Telegram thread unavailable:", e)
             _start_tg_timer()
-    speak_boot("主人你好，我是小飞虾",3)  # Agent is ready for command
-    speak_boot("Warm summer sun, Shine kindly here, Warm southern wind, Blow softly here. Green sod above,Lie light, lie light. Good night, dear heart, Good night, good night.",3)  # Agent is ready for command
+    speak_boot("床前明月光，疑是地上霜。举头望明月，低头思故乡。",3)  
+    #speak_boot("Warm summer sun, Shine kindly here, Warm southern wind, Blow softly here. Green sod above,Lie light, lie light. Good night, dear heart, Good night, good night.",3)  # Agent is ready for command
+    speak_boot("Pico2WClaw ready.",3)  # Agent is ready for command
     agent.serial_loop()
     agent.stop()
     # Wait briefly for the Telegram worker thread to actually exit.

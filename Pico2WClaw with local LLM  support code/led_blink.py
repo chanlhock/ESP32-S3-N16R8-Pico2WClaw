@@ -26,32 +26,57 @@
 
 import machine
 import time
+import neopixel
 
+from config import LED_PIN
+
+ON_COLOR = (0, 50, 0)  # Green at safe brightness (R, G, B)
+OFF_COLOR = (0, 0, 0)
 
 class _Blinker:
     def __init__(self):
         self.t = None
         self.running = False
         self.last_toggle_ms = 0
-        self.led = None
+        self.np = None
+        #self.led = None
+        self.state = False
         self.period_ms = 0
+        
+    def _write_led(self, is_on):
+        if self.np is None:
+            return
+        self.state = is_on
+        self.np[0] = ON_COLOR if is_on else OFF_COLOR
+        self.np.write()
 
+    def _do_toggle(self, _):
+        if not self.running or self.np is None:
+            return
+        self._write_led(not self.state)
+        
     def _toggle(self, _):
-        if not self.running or self.led is None:
+        #if not self.running or self.led is None:
+        if not self.running or self.np is None:
             return
         now = time.ticks_ms()
         min_gap = max(1, self.period_ms // 4)
         if time.ticks_diff(now, self.last_toggle_ms) < min_gap:
             return
         self.last_toggle_ms = now
-        self.led.value(1 if self.led.value() == 0 else 0)
-
+        #self.led.value(1 if self.led.value() == 0 else 0)
+        self._write_led(not self.state)
+        
     def start(self, period_ms):
         self.stop()
         try:
-            self.led = machine.Pin(48, machine.Pin.OUT)
+            pin = machine.Pin(LED_PIN, machine.Pin.OUT)
+            self.np = neopixel.NeoPixel(pin, 1)
+            self._write_led(False)
+            #self.led = machine.Pin(48, machine.Pin.OUT)
         except Exception as e:
             return "Error: onboard LED unavailable (%s)" % e
+        
         self.running = True
         self.period_ms = max(1, min(10000, int(period_ms)))
         self.last_toggle_ms = 0
@@ -75,15 +100,23 @@ class _Blinker:
             except Exception:
                 pass
             self.t = None
-        if self.led:
+        #if self.led:
+        if self.np:
             try:
-                self.led.off()
+                self._write_led(False)
+                #self.led.off()
             except Exception:
                 pass
-            self.led = None
+            self.np = None
+            #self.led = None
         return "Blink stopped"
 
-
+    def manual_toggle(self):
+        if self.np is None:
+            pin = machine.Pin(LED_PIN, machine.Pin.OUT)
+            self.np = neopixel.NeoPixel(pin, 1)
+        self._write_led(not self.state)
+        
 _blinker = _Blinker()
 
 
@@ -113,5 +146,5 @@ def stop():
 
 def toggle():
     """Single manual toggle."""
-    machine.Pin(48, machine.Pin.OUT).toggle()
+    _blinker.manual_toggle()
     return "toggled"

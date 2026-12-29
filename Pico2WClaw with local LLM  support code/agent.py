@@ -1288,6 +1288,7 @@ class Agent:
             _thread.stack_size(24 * 1024)
         except Exception as e:
             print("[telegram] stack_size failed:", e)
+        self._telegram_stack_logged = True   # Turn off telegram thread stack log
         if not getattr(self, "_telegram_stack_logged", False):
             try:
                 print("[telegram] thread stack:", _thread.stack_size())
@@ -1303,6 +1304,7 @@ class Agent:
         if not token or ":" not in token:
             print("[tg] invalid bot token in config.py")
             return False
+        self._tg_logged = True   # Turn off additional Telegram log
         if not getattr(self, "_tg_logged", False):
             print("[tg] wifi ok, offset", self._telegram_offset)
             print("[tg] token length:", len(token))
