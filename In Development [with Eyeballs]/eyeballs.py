@@ -1,14 +1,33 @@
-"""Dual GC9A01 eyeball display for Pico2WClaw.
-
-The eyeball thread owns the SPI bus and both GC9A01 panels.  It polls the
-agent's emotion_status every EYEBALL_INTERVAL_S seconds.  When the status
-changes it eases the current pose to the new expression over a short
-transition, then loops that expression's idle animation (breathing, slow
-look shifts and periodic blinks) until the status changes again.  There is no
-shared lock with the serial/Telegram loops and no network or TTS work in this
-thread.
-"""
-
+#######################################################################################
+# Python program for tiny MicroPython based Autonomous AI Agent in ESP32 S3 
+#
+# Copyright (c) 2026 Bernard Chan
+# chanlhock@gmail.com
+#
+# Date           Author          Notes
+# 24/11/2026     Bernard Chan    Initial release
+# 15/12/2026     Bernard Chan    Ported from RPi Pico 2 W to ESP32 S3 Super Mini
+# 23/12/2026     Bernard Chan    Ported from ESP32 S3 Super Mini to ESP32-S3 N16R8blic
+# 30/12/2026     Bernard Chan    Added code for supporting 2 eyeballs using GC9A01
+#
+# Description: Dual GC9A01 eyeball display for Pico2WClaw
+#              The eyeball thread owns the SPI bus and both GC9A01 panels.
+#              It polls the agent's emotion_status every tiny MicroPython based
+#              Autonomous AI Agent in ESP32 S3EYEBALL_INTERVAL_S seconds.
+#              When the status changes it eases the current pose to the new
+#              expression over a short transition, then loops that expression's
+#              idle animation (breathing, slow look shifts and periodic blinks)
+#              until the status changes again.
+#              There is no shared lock with the serial/Telegram loops and no
+#              network or TTS work in this thread.
+#
+# eyeballs.py is licensed under the GNU General Public License v3.0
+# Permissions of this strong copyleft license are conditioned on making
+# available complete source code of licensed works and modifications,
+# which include larger works using a licensed work, under the same
+# license. Copyright and license notices must be preserved. Contributors
+# provide an express grant of patent rights.
+#######################################################################################
 import gc
 import math
 import time
