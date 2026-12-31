@@ -899,7 +899,7 @@ class Agent:
         print(f"  {config.AGENT_NAME} ready.")
         print("  Type a message and press Enter.")
         print("  Commands: /info, /memory, /clear, /tools, /help, /cron, /model, /exit, /wdt, /wifi,")
-        print("            /tts, /skills, /skill_read <name>")
+        print("            /tts, /emotion, /skills, /skill_read <name>")
         print("  Press CTRL-C to break program")
         print("=" * 90)
         self.running = True
@@ -1189,6 +1189,20 @@ class Agent:
             print("Usage: /tts on|off|status")
             return "Usage: /tts on|off|status"
 
+    def _set_emotion(self, arg):
+        arg = (arg or "").strip().lower()
+        if arg in ("neutral","happy","surprised","angry","sad","sleepy"):
+            self.set_emotion(arg)
+            print("[emotion] set to "+arg)
+            return "[emotion] set to "+str(arg)
+        elif arg in ("status", ""):
+            print("[emotion] current status:", self.emotion_status)
+            response = ('[emotion] current status: ' + self.emotion_status)
+            return response
+        else:
+            print("Usage: /emotion status|neutral|happy|surprised|angry|sad|sleepy")
+            return "Usage: /emotion status|neutral|happy|surprised|angry|sad|sleepy"
+        
     def _process_serial_input(self, user_input):
         """Process a completed serial CLI command."""
         try:
@@ -1211,6 +1225,7 @@ class Agent:
                     "  /model  - show LLM provider and model\n"
                     "  /wifi   - check/reconnect WiFi\n"
                     "  /tts on|off|status - speak serial replies (kokoro default)\n"
+                    "  /emotion status|neutral|happy|surprised|angry|sad|sleepy\n"
                     "  /help   - show this help\n"
                     "Or type a question/request and press Enter to chat with the agent."
                 )
@@ -1232,6 +1247,9 @@ class Agent:
                 return
             if user_input == "/tts" or user_input.startswith("/tts "):
                 self._tts_toggle(user_input[5:].strip())
+                return
+            if user_input == "/emotion" or user_input.startswith("/emotion "):
+                self._set_emotion(user_input[9:].strip())
                 return
             if user_input == "/skills":
                 names = sorted(self._skill_namespaces.keys())
@@ -1486,6 +1504,7 @@ class Agent:
                         "  /model  - show LLM provider and model\n"
                         "  /wifi   - check/reconnect WiFi\n"
                         "  /tts on|off|status - speak serial replies (kokoro default)\n"
+                        "  /emotion status|neutral|happy|surprised|angry|sad|sleepy\n"
                         "  /help   - show this help\n"
                         "Or send a question/request and I'll process it."
                     )
@@ -1575,6 +1594,8 @@ class Agent:
                     reply = "[wifi] " + ("connected" if ok else "disconnected/reconnecting")
                 elif text == "/tts" or text.startswith("/tts "):
                     reply = self._tts_toggle(text[5:].strip())
+                elif text == "/emotion" or text.startswith("/emotion "):
+                    reply = self._set_emotion(text[9:].strip())
                 elif text == "/memory":
                     snippets = self.memory.search(text, max_results=10)
                     reply = "\n".join(f"- {s[:100]}" for s in snippets) if snippets else "(memory empty)"
