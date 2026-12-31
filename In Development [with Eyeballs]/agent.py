@@ -37,6 +37,55 @@ from display import set_status, show_message, beep_success, beep_error
 import gc
 
 
+_EMOTION_NAMES = ("neutral", "happy", "surprised", "angry", "sad", "sleepy")
+
+
+def emotion_from_text(text):
+    """Choose a conservative eyeball emotion from a final answer.
+
+    The LLM is not asked for a separate emotion field.  Actual agent errors
+    are detected by _is_llm_error() and forced to angry by run_turn().
+    """
+    low = (text or "").lower()
+
+    if any(p in low for p in (
+        "timed out", "connection error", "http error", "playback failed",
+    )):
+        return "angry"
+
+    if any(p in low for p in (
+        "sorry", "i can't", "i cannot", "unable to", "not available",
+        "don't have enough", "no tool", "missing required",
+    )):
+        return "sad"
+
+    if any(p in low for p in (
+        "good night", "sleep well", "rest well", "have a good sleep",
+        "see you later", "talk later",
+    )):
+        return "sleepy"
+
+    if any(p in low for p in ("wow", "really?", "unexpected", "surprise")):
+        return "surprised"
+
+    if any(p in low for p in (
+        "great", "happy", "success", "done", "perfect", "thanks",
+        "thank you", "😊", "👍",
+    )):
+        return "happy"
+
+    return "neutral"
+
+
+def _is_llm_error(text):
+    low = (text or "").strip().lower()
+    return (
+        low.startswith("error:")
+        or "both primary and fallback llm" in low
+        or "no response from llm" in low
+    )
+
+
 def _http_request(method, url, headers=None, body=None, timeout=30):
     """Minimal HTTP/HTTPS client for MicroPython (no urllib/http.client).
 
@@ -145,6 +194,8 @@ class Agent:
         self._skill_namespaces = {}
         self._using_fallback = False
         self._last_llm_error = ""
+        # Published to the separate low-priority eyeball thread.
+        self.emotion_status = "neutral"
         # Shutdown coordination (used by /exit)
         self._telegram_running = True
         self._telegram_alive = False
@@ -185,6 +236,19 @@ class Agent:
             self._tts_lock = _thread.allocate_lock()
         except Exception:
             self._tts_lock = None
+
+    def set_emotion(self, name):
+        """Publish an emotion for the eyeball thread.
+
+        Unknown names are ignored so a classifier value cannot leave the eyes
+        on an unexpected expression.
+        """
+        name = str(name or "").strip().lower()
+        if name not in _EMOTION_NAMES:
+            print("[agent] ignoring unknown emotion:", name)
+            return False
+        self.emotion_status = name
+        return True
 
     # ------------------------------------------------------------------
     # WiFi recovery (non-blocking)
@@ -632,7 +696,7 @@ class Agent:
     # ------------------------------------------------------------------
     # Single agent turn (handles recursive tool calling)
     # ------------------------------------------------------------------
-    def run_turn(self, user_message, source="serial"):
+    def _run_turn_impl(self, user_message, source="serial"):
         print(f"[agent] turn from {source}: {user_message[:60]}...")
         self.memory.add("user", user_message)
         self.history.append({"role": "user", "content": user_message})
@@ -643,12 +707,14 @@ class Agent:
 
         rounds = 0
         final_answer = ""
+        llm_error = False
 
         while rounds < config.TOOL_CALL_MAX_ROUNDS:
             rounds += 1
             data = self._call_llm_with_fallback(messages, tools=tools)
             if not data or "choices" not in data:
                 final_answer = "Error: no response from LLM."
+                llm_error = True
                 set_status("llm_fail", beep_type="error")
                 break
 
@@ -676,6 +742,11 @@ class Agent:
                 if not content and rounds == 1:
                     messages.append({"role": "user", "content": "(Please provide a concise answer.)"})
                     continue
+                if _is_llm_error(final_answer):
+                    llm_error = True
+                    set_status("llm_fail", beep_type="error")
+                    self.set_emotion("angry")
+                    break
                 beep_success()
                 set_status("llm_ok")
                 break
@@ -720,12 +791,35 @@ class Agent:
             if final_answer in ("", "(no content)"):
                 final_answer = "Done, but I couldn't formulate a reply."
 
+        if llm_error:
+            self.set_emotion("angry")
+        else:
+            self.set_emotion(emotion_from_text(final_answer))
+
         # Persist and return
         self.memory.add("assistant", final_answer)
         self.history.append({"role": "assistant", "content": final_answer})
         self.memory.save()
         set_status("ready", beep_type="click")
         return final_answer
+
+    def run_turn(self, user_message, source="serial"):
+        """Public turn entry point.
+
+        Catches unexpected exceptions so a bad tool result or parsing error
+        cannot kill the serial/Telegram loop; the eyeballs go angry and the
+        caller receives an explicit error string.
+        """
+        try:
+            return self._run_turn_impl(user_message, source)
+        except Exception as e:
+            print("[agent] unhandled turn error:", e)
+            self.set_emotion("angry")
+            try:
+                set_status("llm_fail", beep_type="error")
+            except Exception:
+                pass
+            return "Error: agent turn failed: " + str(e)
 
     def stop(self):
         """Signal the agent (main loop + Telegram worker) to stop."""
@@ -979,6 +1073,9 @@ class Agent:
             print("[tts] unavailable:", e)
             self._tts = None
             self._tts_failed = True
+            # TTS cannot speak; the face should show distress rather than
+            # pretending everything is fine.
+            self.set_emotion("angry")
         return self._tts
 
     def _speak_serial_reply(self, reply):
@@ -1004,6 +1101,7 @@ class Agent:
             if not tts.speak(text):
                 print("[tts] playback failed; serial reply stays text-only")
                 self._tts_failed = True
+                self.set_emotion("angry")
                 self._tts = None
                 try:
                     tts.close()
@@ -1041,6 +1139,7 @@ class Agent:
             if not tts.speak(text):
                 print("[tts] playback failed; Telegram reply stays text-only")
                 self._tts_failed = True
+                self.set_emotion("angry")
                 self._tts = None
                 try:
                     tts.close()

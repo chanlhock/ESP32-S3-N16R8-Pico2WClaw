@@ -8,6 +8,7 @@
 # 24/11/2026     Bernard Chan    Initial release
 # 15/12/2026     Bernard Chan    Ported from RPi Pico 2 W to ESP32 S3 Super Mini
 # 23/12/2026     Bernard Chan    Ported from ESP32 S3 Super Mini to ESP32-S3 N16R8blic
+# 30/12/2026     Bernard Chan    Added code for supporting 2 eyeballs using GC9A01
 #
 # Description: Boot script for Pico2WClaw on the ESP32-S3 Super Mini.
 #              Runs on power-up / reset. Connects to WiFi and starts
@@ -110,6 +111,9 @@ def speak_boot(text,delay):
 # ------------------------------------------------------------------
 # Main entry
 # ------------------------------------------------------------------
+_eyeballs = None
+
+
 def main():
     # ---- Watchdog ----
     def _wdt_feed_timer(t):
@@ -238,6 +242,40 @@ def main():
         except Exception as e2:
             print("[boot] Telegram poller failed:", e2)
 
+    def _start_eyeballs():
+        """Start the optional eyeball thread. Never raise: a display failure
+        must not take down the agent, serial loop or Telegram polling."""
+        global _eyeballs
+        if not getattr(config, "EYEBALL_ENABLE", False):
+            print("[boot] eyeballs disabled (EYEBALL_ENABLE=False)")
+            return None
+        try:
+            import eyeballs
+            _eyeballs = eyeballs.start_eyeballs(
+                agent=agent,
+                config=config,
+            )
+            if _eyeballs is not None:
+                print("[boot] eyeball thread started")
+            else:
+                print("[boot] eyeball thread could not start")
+        except Exception as e:
+            print("[boot] eyeball start failed:", e)
+            _eyeballs = None
+        return _eyeballs
+
+    def _stop_eyeballs():
+        global _eyeballs
+        if _eyeballs is None:
+            return
+        try:
+            _eyeballs.stop()
+        except Exception as e:
+            print("[boot] eyeball stop failed:", e)
+        _eyeballs = None
+
+    _start_eyeballs()
+
     if getattr(config, "TELEGRAM_BOT_TOKEN", ""):
         try:
             import _thread
@@ -271,6 +309,7 @@ def main():
     speak_boot("Pico2WClaw ready.",3)  # Agent is ready for command
     agent.serial_loop()
     agent.stop()
+    _stop_eyeballs()
     # Wait briefly for the Telegram worker thread to actually exit.
     for _ in range(80):
         if not getattr(agent, "_telegram_alive", False):

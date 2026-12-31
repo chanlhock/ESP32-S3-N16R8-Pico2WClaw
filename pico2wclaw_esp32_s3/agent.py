@@ -29,10 +29,102 @@ import os
 import machine
 
 import config
+from config import LOCAL_OLLAMA_SERVER_ADDR, TTS_LOCAL_HOST
+
 from pico_memory import Memory
 from tools import get_tool_defs, call_tool
 from display import set_status, show_message, beep_success, beep_error
 import gc
+
+
+def _http_request(method, url, headers=None, body=None, timeout=30):
+    """Minimal HTTP/HTTPS client for MicroPython (no urllib/http.client).
+
+    Returns (status_code, response_body_bytes). A socket timeout is set before
+    connect and TLS handshake, which prevents a single HTTPS call from hanging
+    forever (the old urerequests call did exactly that on this device).
+    """
+    import socket
+    import ssl
+
+    if body is not None and not isinstance(body, (bytes, str)):
+        body = json.dumps(body)
+    if isinstance(body, str):
+        body = body.encode()
+
+    scheme, rest = url.split("://", 1)
+    hostpart, slash, path = rest.partition("/")
+    if not slash:
+        path = "/"
+    host, port = hostpart, (443 if scheme == "https" else 80)
+    if ":" in hostpart:
+        host, port_s = hostpart.rsplit(":", 1)
+        port = int(port_s)
+
+    headers = dict(headers or {})
+    headers["Host"] = host
+    headers.setdefault("Connection", "close")
+    if body is not None:
+        headers.setdefault("Content-Type", "application/json")
+        headers.setdefault("Content-Length", str(len(body)))
+
+    raw = (method + " " + path + " HTTP/1.1\r\n"
+           + "".join(k + ": " + str(v) + "\r\n" for k, v in headers.items())
+           + "\r\n").encode() + (body or b"")
+
+    s = socket.socket()
+    s.settimeout(timeout)
+    try:
+        s.connect((host, port))
+        if scheme == "https":
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            s = ctx.wrap_socket(s, server_hostname=host)
+        s.send(raw)
+        data = b""
+        while True:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+            if len(data) > 4_000_000:
+                break
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+    head, sep, resp_body = data.partition(b"\r\n\r\n")
+    if not sep:
+        raise OSError("bad HTTP response")
+    status_line = head.split(b"\r\n", 1)[0].decode("ascii", "replace")
+    parts = status_line.split(" ")
+    status = int(parts[1]) if len(parts) > 1 else 0
+
+    resp_headers = {}
+    for line in head.split(b"\r\n")[1:]:
+        if b":" in line:
+            k, v = line.split(b":", 1)
+            resp_headers[k.decode().lower()] = v.strip().decode("ascii", "replace")
+    if "chunked" in resp_headers.get("transfer-encoding", "").lower():
+        out = bytearray()
+        pos = 0
+        while True:
+            eol = resp_body.find(b"\r\n", pos)
+            if eol < 0:
+                break
+            size_s = resp_body[pos:eol].split(b";")[0].strip()
+            if not size_s:
+                break
+            size = int(size_s, 16)
+            pos = eol + 2
+            if size == 0:
+                break
+            out += resp_body[pos:pos + size]
+            pos += size + 2
+        resp_body = bytes(out)
+    return status, resp_body
+
 
 class Agent:
     def __init__(self):
@@ -52,6 +144,7 @@ class Agent:
         self._skill_instrs = []
         self._skill_namespaces = {}
         self._using_fallback = False
+        self._last_llm_error = ""
         # Shutdown coordination (used by /exit)
         self._telegram_running = True
         self._telegram_alive = False
@@ -214,17 +307,72 @@ class Agent:
                 out.append(ch)
         return "".join(out)
 
-    def _call_llm(self, messages, tools=None, stream=False, base_url=None, api_key=None, model=None):
-        import urequests
+    def _reasoning_effort(self, base_url):
+        """Return the OpenAI-compatible reasoning effort for this endpoint.
 
+        DeepSeek and Gemini support reasoning_effort; Ollama is handled
+        separately and is intentionally configured with reasoning off.
+        """
+        url = (base_url or "").lower()
+        if "deepseek" in url:
+            return getattr(config, "LLM_DEEPSEEK_REASONING_EFFORT", "high")
+        if "generativelanguage.googleapis.com" in url:
+            return getattr(config, "LLM_GEMINI_REASONING_EFFORT", "high")
+        return None
+
+    def _post_json(self, url, headers, payload, timeout=30):
+        """POST JSON, preferring the old urerequests path, then the raw socket.
+
+        urerequests is the path that worked before the Ollama integration. The
+        raw socket client is kept as a fallback, so a single-library problem
+        does not take the whole LLM request down.
+        """
+        errors = []
+        try:
+            import urequests
+            resp = urequests.post(url, headers=headers, json=payload, timeout=timeout)
+            try:
+                status = resp.status_code
+                body = resp.text
+                if isinstance(body, str):
+                    body = body.encode()
+            finally:
+                resp.close()
+            if status == 200:
+                return status, body
+            errors.append("urerequests HTTP %s: %s" % (status, body[:200].decode("utf-8", "replace")))
+        except Exception as e:
+            errors.append("urerequests: %s" % e)
+
+        try:
+            status, body = _http_request("POST", url, headers=headers, body=payload, timeout=timeout)
+            if status == 200:
+                return status, body
+            errors.append("_http_request HTTP %s: %s" % (status, body[:200].decode("utf-8", "replace")))
+        except Exception as e:
+            errors.append("_http_request: %s" % e)
+
+        self._last_llm_error = " | ".join(errors) if errors else "LLM request failed"
+        print("[agent] LLM error:", self._last_llm_error)
+        return None
+
+    def _call_llm(self, messages, tools=None, stream=False, base_url=None, api_key=None, model=None):
         if not self.ensure_wifi():
+            self._last_llm_error = "WiFi is disconnected"
             return {"choices": [{"message": {"content": "Error: WiFi is disconnected; cannot reach LLM."}}]}
         base_url = (base_url or getattr(config, "LLM_BASE_URL", "")).rstrip("/")
         api_key = api_key if api_key is not None else getattr(config, "LLM_API_KEY", "")
+        api_key = api_key.strip() if isinstance(api_key, str) else api_key
         model = model or getattr(config, "LLM_MODEL", "")
+        if not api_key or api_key == "YOUR_API_KEY":
+            self._last_llm_error = "LLM_API_KEY is empty or a placeholder"
+            print("[agent] LLM_API_KEY is empty/placeholder (len=%s)" % len(api_key or ""))
+            return None
         url = base_url + "/chat/completions"
         headers = {
             "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "Pico2WClaw/1.0",
             "Authorization": "Bearer " + api_key,
         }
         # Sanitize message text so invalid Unicode cannot break the JSON request
@@ -241,24 +389,34 @@ class Agent:
             "max_tokens": config.MAX_RESPONSE_TOKENS,
             "temperature": 0.7,
         }
+        effort = self._reasoning_effort(base_url)
+        if effort is not None:
+            payload["reasoning_effort"] = effort
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
         print("[agent] LLM request ->", url)
-        try:
-            resp = urequests.post(url, headers=headers, json=payload, timeout=30)
-            try:
-                data = resp.json()
-            except Exception:
-                data = {"choices": [{"message": {"content": f"LLM error: HTTP {resp.status_code} — {resp.text[:200]}"}}]}
-            resp.close()
-            return data
-        except Exception as e:
-            print("[agent] LLM error:", e)
-            if "YOUR_API_KEY" in config.LLM_API_KEY:
-                return {"choices": [{"message": {"content": "Error: LLM_API_KEY is not set in config.py. Edit config.py and add your real API key."}}]}
+        result = self._post_json(url, headers, payload, timeout=30)
+        if result is None:
             return None
+        status, body = result
+        if status != 200:
+            text = body[:300].decode("utf-8", "replace")
+            self._last_llm_error = "HTTP %s: %s" % (status, text[:200])
+            print("[agent] LLM error:", self._last_llm_error)
+            return None
+        try:
+            data = json.loads(body)
+        except Exception as e:
+            self._last_llm_error = "invalid JSON: %s" % e
+            print("[agent] LLM error:", self._last_llm_error)
+            return None
+        if not isinstance(data, dict) or not data.get("choices"):
+            self._last_llm_error = "unexpected response (no choices): %s" % body[:200].decode("utf-8", "replace")
+            print("[agent] LLM error:", self._last_llm_error)
+            return None
+        return data
 
     # ------------------------------------------------------------------
     # Memory-augmented context builder
@@ -299,6 +457,8 @@ class Agent:
         return messages
 
     def _provider_name(self):
+        if getattr(config, "LOCAL_OLLAMA_SERVER", False):
+            return "Ollama (local)"
         url = (getattr(config, "LLM_BASE_URL", "") or "").lower()
         if "deepseek" in url:
             return "DeepSeek"
@@ -322,31 +482,135 @@ class Agent:
         return "OpenAI-compatible ({0})".format(host or "unknown")
 
     def _llm_info(self):
+        if getattr(config, "LOCAL_OLLAMA_SERVER", False):
+            return (
+                "Provider: Ollama (local)\n"
+                "Model: {0}\n"
+                "Endpoint: {1}\n"
+                "Active: local Ollama only (DeepSeek/Gemini bypassed)\n"
+                "Reasoning: {2}".format(
+                    getattr(config, "LLM_OLLAMA_MODEL", "qwen3:1.7b"),
+                    getattr(config, "LLM_OLLAMA_BASE_URL", LOCAL_OLLAMA_SERVER_ADDR),
+                    getattr(config, "LLM_OLLAMA_REASONING_EFFORT", "none"),
+                )
+            )
         active = "Gemini fallback" if getattr(self, "_using_fallback", False) else "DeepSeek primary"
+        effort = self._reasoning_effort(getattr(config, "LLM_BASE_URL", ""))
         return (
-            "Provider: {0}\nModel: {1}\nEndpoint: {2}\nActive: {3}".format(
+            "Provider: {0}\nModel: {1}\nEndpoint: {2}\nActive: {3}\nReasoning: {4}".format(
                 self._provider_name(),
                 getattr(config, "LLM_MODEL", "?"),
                 getattr(config, "LLM_BASE_URL", "?"),
                 active,
+                effort or "off",
             )
         )
+
+    def _call_ollama(self, messages, tools=None, stream=False):
+        """Local-only Ollama path. Never calls DeepSeek or Gemini."""
+        import ollama_local_llm as ollama
+
+        if not self.ensure_wifi():
+            return {"choices": [{"message": {"content": "Error: WiFi is disconnected; cannot reach local Ollama."}}]}
+
+        clean_messages = []
+        for m in (messages or []):
+            nm = dict(m) if isinstance(m, dict) else m
+            if isinstance(nm, dict) and isinstance(nm.get("content"), str):
+                nm["content"] = self._sanitize_text(nm["content"])
+            clean_messages.append(nm)
+
+        print("[llm] local Ollama request start")
+        _t0 = time.ticks_ms()
+        try:
+            result = ollama.chat(
+                clean_messages,
+                tools=tools,
+                tool_choice="auto",
+                model=getattr(config, "LLM_OLLAMA_MODEL", "qwen3:1.7b"),
+                base_url=getattr(config, "LLM_OLLAMA_BASE_URL", LOCAL_OLLAMA_SERVER_ADDR),
+                max_tokens=getattr(config, "LLM_OLLAMA_MAX_TOKENS", getattr(config, "MAX_RESPONSE_TOKENS", 512)),
+                temperature=getattr(config, "LLM_OLLAMA_TEMPERATURE", 0.6),
+                timeout_s=getattr(config, "LLM_OLLAMA_TIMEOUT_S", 180),
+                max_context_tokens=getattr(config, "LLM_OLLAMA_MAX_CONTEXT_TOKENS", getattr(config, "MAX_CONTEXT_TOKENS", 4000)),
+                reasoning_effort=getattr(config, "LLM_OLLAMA_REASONING_EFFORT", "none"),
+            )
+        except KeyboardInterrupt:
+            print("[llm] local Ollama interrupted after",
+                  time.ticks_diff(time.ticks_ms(), _t0), "ms")
+            return {"choices": [{"message": {"content": "Local Ollama request interrupted by user."}}]}
+        except Exception as e:
+            print("[llm] local Ollama exception after",
+                  time.ticks_diff(time.ticks_ms(), _t0), "ms:")
+            sys.print_exception(e)
+            return {"choices": [{"message": {"content": "Error: local Ollama unavailable. " + str(e)}}]}
+        print("[llm] local Ollama response ok=%s elapsed=%dms" % (
+            bool(result.get("ok")), time.ticks_diff(time.ticks_ms(), _t0)
+        ))
+        if not result.get("ok"):
+            print("[llm] local Ollama error:", result.get("error"))
+            return {"choices": [{"message": {"content": "Error: local Ollama unavailable. " + (result.get("error") or "unknown error")}}]}
+
+        content = result.get("content") or ""
+        tool_calls = []
+        for i, tc in enumerate(result.get("tool_calls") or []):
+            args = tc.get("arguments")
+            if not isinstance(args, dict):
+                args = {}
+            tool_calls.append({
+                "id": tc.get("id") or ("call_%d" % (i + 1)),
+                "type": "function",
+                "function": {
+                    "name": tc.get("name", ""),
+                    "arguments": json.dumps(args),
+                },
+            })
+
+        if not content and not tool_calls:
+            return {"choices": [{"message": {"content": "Error: local Ollama returned an empty response."}}]}
+
+        return {
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": tool_calls,
+                },
+                "finish_reason": "tool_calls" if tool_calls else "stop",
+            }],
+            "model": result.get("model") or getattr(config, "LLM_OLLAMA_MODEL", "qwen3:1.7b"),
+            "usage": result.get("usage") or {},
+        }
+
     def _call_llm_with_fallback(self, messages, tools=None, stream=False):
+        if getattr(config, "LOCAL_OLLAMA_SERVER", False):
+            print("[llm] LOCAL_OLLAMA_SERVER=True -> local Ollama only")
+            self._using_fallback = False
+            try:
+                return self._call_ollama(messages, tools=tools, stream=stream)
+            except Exception as e:
+                print("[llm] local Ollama failed:", e)
+                return {"choices": [{"message": {"content": "Error: local Ollama unavailable. " + str(e)}}]}
         primary_ok = False
+        data = None
+        last_error = ""
         try:
             data = self._call_llm(messages, tools=tools, stream=stream)
             if data and "choices" in data and data.get("choices"):
                 primary_ok = True
                 self._using_fallback = False
                 return data
+            last_error = self._last_llm_error or "primary LLM returned no usable response"
         except Exception as e:
             print("[llm] DeepSeek request failed:", e)
+            last_error = str(e)
 
         if not primary_ok and getattr(config, "LLM_FALLBACK_ENABLED", False):
             print("[llm] DeepSeek unavailable -> using Gemini fallback")
             self._using_fallback = True
             try:
-                return self._call_llm(
+                fallback_data = self._call_llm(
                     messages,
                     tools=tools,
                     stream=stream,
@@ -354,12 +618,16 @@ class Agent:
                     api_key=getattr(config, "LLM_FALLBACK_API_KEY", ""),
                     model=getattr(config, "LLM_FALLBACK_MODEL", ""),
                 )
+                if fallback_data and "choices" in fallback_data and fallback_data.get("choices"):
+                    return fallback_data
+                print("[llm] Gemini fallback returned no usable response:", self._last_llm_error)
             except Exception as e:
                 print("[llm] Gemini fallback failed:", e)
-                self._using_fallback = False
-                return {"choices": [{"message": {"content": "Error: both primary and fallback LLMs are unavailable."}}]}
+                last_error = str(e)
+            self._using_fallback = False
+            return {"choices": [{"message": {"content": "Error: both primary and fallback LLMs are unavailable. Primary: " + (last_error or "unknown") + "; fallback: " + (self._last_llm_error or "unknown")}}]}
         self._using_fallback = False
-        return data if data is not None else {"choices": [{"message": {"content": "Error: LLM returned no response."}}]}
+        return {"choices": [{"message": {"content": "Error: " + (last_error or "LLM returned no response.")}}]}
 
     # ------------------------------------------------------------------
     # Single agent turn (handles recursive tool calling)
@@ -390,8 +658,13 @@ class Agent:
             content = msg.get("content") or ""
             tool_calls = msg.get("tool_calls") or []
 
-            # Record assistant message
+            # Record assistant message, including DeepSeek's reasoning_content
+            # so it is sent back with the next tool round (DeepSeek requires
+            # reasoning_content when tools are present).
+            reasoning = msg.get("reasoning_content") or msg.get("reasoning")
             assistant_msg = {"role": role, "content": content}
+            if reasoning:
+                assistant_msg["reasoning_content"] = reasoning
             if tool_calls:
                 assistant_msg["tool_calls"] = tool_calls
             messages.append(assistant_msg)
@@ -576,7 +849,7 @@ class Agent:
                 print("[cron] tick error:", e)
 
             # Telegram check (timer fallback path)
-            if self._telegram_due:
+            if self._telegram_due and not self._telegram_alive: #chanlhock: fixed prompt return bug
                 self._telegram_due = False
                 self._prompt_printed = False
                 try:
@@ -632,12 +905,21 @@ class Agent:
             if ch in ("\r", "\n"):
                 print()
                 user_input = _line.strip()
+                # Clear both the local buffer and the attribute; clearing only
+                # self._line leaves _line populated, so the next newline
+                # reprocesses the same text and starts a second/third LLM turn.
                 _line = ""
+                self._line = ""
                 if not user_input:
                     print("> ", end="")
                     self._prompt_printed = True
                     continue
-                self._process_serial_input(user_input)
+                try:
+                    self._process_serial_input(user_input)
+                except KeyboardInterrupt:
+                    print("\n[agent] interrupted.")
+                    self.running = False
+                    break
                 print("> ", end="")
                 self._prompt_printed = True
 
@@ -669,7 +951,7 @@ class Agent:
             if backend == "kokoro":
                 import kokoro_tts_local
                 self._tts = kokoro_tts_local.KokoroTTS(
-                    host=getattr(config, "TTS_LOCAL_HOST", "192.168.0.10"),
+                    host=getattr(config, "TTS_LOCAL_HOST", TTS_LOCAL_HOST),
                     port=getattr(config, "TTS_LOCAL_PORT", 8000),
                     voice=getattr(config, "TTS_LOCAL_VOICE", "zf_001"),
                     lang=getattr(config, "TTS_LOCAL_LANG", "cmn"),
@@ -829,7 +1111,7 @@ class Agent:
                     "  /wdt   - show WDT status and watchdog reset log\n"
                     "  /model  - show LLM provider and model\n"
                     "  /wifi   - check/reconnect WiFi\n"
-                    "  /tts on|off|status - speak serial replies (kokoro default; switch TTS_BACKEND in config.py to deepseek)",
+                    "  /tts on|off|status - speak serial replies (kokoro default)\n"
                     "  /help   - show this help\n"
                     "Or type a question/request and press Enter to chat with the agent."
                 )
@@ -976,14 +1258,14 @@ class Agent:
         if not text or not str(text).strip():
             print("[telegram] empty reply suppressed")
             return False
-        import urequests
-        gc.collect()  # added garbage collection chanlhock
+        gc.collect()
         url = "https://api.telegram.org/bot%s/sendMessage" % config.TELEGRAM_BOT_TOKEN
         payload = {"chat_id": chat_id, "text": text}
+        import urequests
         try:
-            resp = urequests.post(url, json=payload, timeout=30)  # increase from 15 to 30 chanlhock
+            resp = urequests.post(url, json=payload, timeout=10)
             if resp.status_code != 200:
-                print("[telegram] send failed:", resp.status_code, resp.text[:200])
+                print("[tg] send http status", resp.status_code, resp.text[:200])
                 resp.close()
                 gc.collect()
                 return False
@@ -992,37 +1274,74 @@ class Agent:
             return True
         except Exception as e:
             print("[telegram] send error:", e)
-            gc.collect()  # added garbage collection chanlhock
+            gc.collect()
             return False
 
     def telegram_loop(self):
         """Poll Telegram for new messages and process them."""
+        # _thread.stack_size() is per-thread on MicroPython, and this loop runs
+        # in the Telegram thread started by boot2.py. Set it here: the worker
+        # can otherwise start with a 4 KiB stack and hard-fault on deep calls
+        # (Telegram JSON parsing, tool loop, local LLM).
+        try:
+            import _thread
+            _thread.stack_size(24 * 1024)
+        except Exception as e:
+            print("[telegram] stack_size failed:", e)
+        self._telegram_stack_logged = True   # Turn off telegram thread stack log
+        if not getattr(self, "_telegram_stack_logged", False):
+            try:
+                print("[telegram] thread stack:", _thread.stack_size())
+            except Exception:
+                pass
+            self._telegram_stack_logged = True
         if not config.TELEGRAM_BOT_TOKEN:
             return
         if not self.wifi_connected():
+            print("[tg] wifi not connected")
             return False
-        import urequests
+        token = str(config.TELEGRAM_BOT_TOKEN).strip()
+        if not token or ":" not in token:
+            print("[tg] invalid bot token in config.py")
+            return False
+        self._tg_logged = True   # Turn off additional Telegram log
+        if not getattr(self, "_tg_logged", False):
+            print("[tg] wifi ok, offset", self._telegram_offset)
+            print("[tg] token length:", len(token))
+            self._tg_logged = True
         url = "https://api.telegram.org/bot%s/getUpdates?offset=%s&timeout=5" % (
-            config.TELEGRAM_BOT_TOKEN, self._telegram_offset
+            token, self._telegram_offset
         )
+        import urequests
         try:
-            resp = urequests.get(url, timeout=2)
+            resp = urequests.get(url, timeout=8)
+            if resp.status_code != 200:
+                print("[tg] http status", resp.status_code, resp.text[:200])
             try:
                 data = resp.json()
             except Exception:
-                data = {}
+                print("[tg] non-json body:", resp.text[:200])
+                resp.close()
+                time.sleep(3)
+                return False
             resp.close()
         except Exception as e:
             # Suppress expected network timeout noise; show other errors
             try:
                 import errno
                 if isinstance(e, OSError) and e.args and e.args[0] in (errno.ETIMEDOUT, errno.ECONNRESET, errno.EHOSTUNREACH):
-                    return
+                    time.sleep(3)
+                    return False
             except Exception:
                 pass
             print("[telegram] poll error:", e)
-            self._prompt_printed = False
-            return
+            time.sleep(3)
+            return False
+
+        if data.get("ok") is False:
+            print("[tg] api error:", data.get("error_code"), data.get("description"))
+            time.sleep(3)
+            return False
 
         updates = data.get("result", [])
         processed_any = False
@@ -1067,7 +1386,7 @@ class Agent:
                         "  /wdt   - show WDT status and watchdog reset log\n"
                         "  /model  - show LLM provider and model\n"
                         "  /wifi   - check/reconnect WiFi\n"
-                        "  /tts on|off|status - speak serial replies (kokoro default; switch TTS_BACKEND in config.py to deepseek)",
+                        "  /tts on|off|status - speak serial replies (kokoro default)\n"
                         "  /help   - show this help\n"
                         "Or send a question/request and I'll process it."
                     )

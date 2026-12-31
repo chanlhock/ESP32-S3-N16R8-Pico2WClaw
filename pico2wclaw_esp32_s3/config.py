@@ -8,8 +8,8 @@ executes tools (GPIO, sensors), and persists simple memory.
 # config.py — WiFi, LLM provider, and device settings
 # =============================================================================
 
-WIFI_SSID = "WIFI SSID"
-WIFI_PASSWORD = "WIFI PASSWORD"
+WIFI_SSID = "WIFI_SSID"
+WIFI_PASSWORD = "WIFI_PASSWORD"
 
 # Set the embedded microcontroller
 #EMBEDDED_CHIP = "ESP32-S3 Super Mini"
@@ -25,18 +25,27 @@ I2S_BCLK = 5
 I2S_LRC = 6
 I2S_DIN = 7
 # Note: I2S_SD must tie to 3.3V on the board
+LED_PIN = 48  # Change to 38 if you have a v1.1 board
 
-# LLM provider (OpenAI-compatible endpoint)
+# LLM provider (OpenAI http://192.168.0.25:11434/v1I-compatible endpoint)
 # DeepSeek API (primary)
 LLM_BASE_URL = "https://api.deepseek.com/v1"
-LLM_API_KEY = "DEEPSEEK API KEY"
+LLM_API_KEY = "DEEPSEEK_API_KEY"
 LLM_MODEL = "deepseek-chat"  # pick a small/fast model
+LLM_DEEPSEEK_REASONING_EFFORT = "high"  # none/low/high/max
 
 # Fallback LLM provider (used only when primary is unavailable)
 LLM_FALLBACK_ENABLED = True
 LLM_FALLBACK_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-LLM_FALLBACK_API_KEY = "GEMINI API KEY"
+LLM_FALLBACK_API_KEY = "GEMINI_API_KEY"
 LLM_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+LLM_GEMINI_REASONING_EFFORT = "high"  # minimal/low/medium/high
+
+# Exclusive provider switch: True = local Ollama only (DeepSeek/Gemini bypassed).
+# False = DeepSeek primary + Gemini fallback as configured above.
+LOCAL_OLLAMA_SERVER = True
+LLM_OLLAMA_REASONING_EFFORT = "none"  # local Ollama only; reasoning disabled
+LOCAL_OLLAMA_SERVER_ADDR = "http://192.168.0.25:11434/v1"
 
 # Telegram bot (optional — leave TOKEN="" to disable)
 TELEGRAM_BOT_TOKEN = ""

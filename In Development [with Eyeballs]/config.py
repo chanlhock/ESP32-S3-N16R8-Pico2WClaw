@@ -27,7 +27,7 @@ I2S_DIN = 7
 # Note: I2S_SD must tie to 3.3V on the board
 LED_PIN = 48  # Change to 38 if you have a v1.1 board
 
-# LLM provider (OpenAI http://192.168.0.25:11434/v1I-compatible endpoint)
+# LLM provider (OpenAhttp://192.168.0.25:11434/v1I-compatible endpoint)
 # DeepSeek API (primary)
 LLM_BASE_URL = "https://api.deepseek.com/v1"
 LLM_API_KEY = "DEEPSEEK_API_KEY"
@@ -98,4 +98,12 @@ WATCHDOG_TIMEOUT_MS = 4000
 WATCHDOG_FEED_INTERVAL_MS = 500
 WATCHDOG_LOG_FILE = "/wdt.log"
 WATCHDOG_LOG_MAX_LINES = 20
+
+# Eyeballs (dual GC9A01 IPS) - separate low-priority thread.
+# Set EYEBALL_ENABLE=False to leave the panels untouched and save boot RAM.
+EYEBALL_ENABLE = True
+EYEBALL_INTERVAL_S = 0.25      # seconds between emotion_status polls
+EYEBALL_FPS = 8                 # active animation / transition frames per second
+EYEBALL_STACK_BYTES = 24 * 1024
+
 WDT = None

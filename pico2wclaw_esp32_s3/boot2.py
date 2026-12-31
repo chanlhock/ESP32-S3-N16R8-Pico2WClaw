@@ -7,7 +7,7 @@
 # Date           Author          Notes
 # 24/11/2026     Bernard Chan    Initial release
 # 15/12/2026     Bernard Chan    Ported from RPi Pico 2 W to ESP32 S3 Super Mini
-# 23/12/2026     Bernard Chan    Ported from ESP32 S3 Super Mini to ESP32-S3 N16R8
+# 23/12/2026     Bernard Chan    Ported from ESP32 S3 Super Mini to ESP32-S3 N16R8blic
 #
 # Description: Boot script for Pico2WClaw on the ESP32-S3 Super Mini.
 #              Runs on power-up / reset. Connects to WiFi and starts
@@ -28,6 +28,9 @@ import utime
 from machine import Pin
 
 import config
+import neopixel
+
+from config import LED_PIN
 
 # Capture the on-device config.py text so /exit can rewrite watchdog flags.
 
@@ -170,8 +173,12 @@ def main():
     # ---- End watchdog logging ----
 
     # Onboard LED (GPIO48 on ESP32-S3 Super Mini)
-    led = Pin(48, Pin.OUT)
-    led.on()
+    # Set onboard LED to GREEN and turn ON
+    pin = machine.Pin(LED_PIN, machine.Pin.OUT)
+    np = neopixel.NeoPixel(pin, 1)
+    np[0] = (0, 50, 0)
+    np.write()
+    
     # Initialise display + buzzer (non-fatal if missing)
     from display import boot_splash, set_status, clear
     clear()
@@ -200,8 +207,10 @@ def main():
     # Log a WDT reset if this boot was caused by the watchdog
     _log_wdt_reset()
 
-    led.off()
-
+    # Set onboard LED to OFF 
+    np[0] = (0, 0, 0)
+    np.write()
+    
     # Start agent
     from agent import Agent
     agent = Agent()
@@ -214,9 +223,31 @@ def main():
 
     # Start Telegram polling in a background thread so its HTTP blocking
     # never delays the main loop (serial REPL + timer callbacks).
+    # The default MicroPython thread stack is only 4 KiB, which is too small
+    # for the agent/HTTP/JSON call path. Raise it before creating the thread
+    # (serial runs on the main thread, which has the larger default stack).
+    def _start_tg_timer():
+        try:
+            tg_timer = machine.Timer(-1)
+            agent._tg_timer = tg_timer
+            def _tg_tick(_t):
+                if getattr(agent, "_telegram_running", True):
+                    agent._telegram_due = True
+            tg_timer.init(period=3000, mode=machine.Timer.PERIODIC, callback=_tg_tick)
+            print("[boot] Telegram timer fallback started")
+        except Exception as e2:
+            print("[boot] Telegram poller failed:", e2)
+
     if getattr(config, "TELEGRAM_BOT_TOKEN", ""):
         try:
             import _thread
+            # Must be set BEFORE start_new_thread: _thread.stack_size() only
+            # applies to newly created threads, so setting it inside the
+            # worker (as agent.telegram_loop did) did not resize this one.
+            try:
+                _thread.stack_size(24 * 1024)
+            except Exception as e_stack:
+                print("[boot] stack_size failed:", e_stack)
             agent._telegram_alive = True
             def _tg_worker():
                 try:
@@ -231,23 +262,13 @@ def main():
                 finally:
                     agent._telegram_alive = False
             _thread.start_new_thread(_tg_worker, ())
-            print("[boot] Telegram thread started")
+            print("[boot] Telegram thread started (24 KiB stack, set before start)")
         except (ImportError, OSError) as e:
             print("[boot] Telegram thread unavailable:", e)
-            # Fallback: timer-based polling in main loop
-            try:
-                tg_timer = machine.Timer(-1)
-                agent._tg_timer = tg_timer
-                def _tg_tick(_t):
-                    if getattr(agent, "_telegram_running", True):
-                        agent._telegram_due = True
-                tg_timer.init(period=3000, mode=machine.Timer.PERIODIC, callback=_tg_tick)
-                print("[boot] Telegram timer fallback started")
-            except Exception as e2:
-                print("[boot] Telegram poller failed:", e2)
-                
-    speak_boot("主人你好，我是小飞虾",3)  # Agent is ready for command
-    speak_boot("Warm summer sun, Shine kindly here, Warm southern wind, Blow softly here. Green sod above,Lie light, lie light. Good night, dear heart, Good night, good night.",3)  # Agent is ready for command
+            _start_tg_timer()
+    speak_boot("床前明月光，疑是地上霜。举头望明月，低头思故乡。",3)  
+    #speak_boot("Warm summer sun, Shine kindly here, Warm southern wind, Blow softly here. Green sod above,Lie light, lie light. Good night, dear heart, Good night, good night.",3)  # Agent is ready for command
+    speak_boot("Pico2WClaw ready.",3)  # Agent is ready for command
     agent.serial_loop()
     agent.stop()
     # Wait briefly for the Telegram worker thread to actually exit.
