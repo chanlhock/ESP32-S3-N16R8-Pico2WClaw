@@ -7,10 +7,10 @@
 # Date           Author          Notes
 # 24/11/2026     Bernard Chan    Initial release
 # 15/12/2026     Bernard Chan    Ported from RPi Pico 2 W to ESP32 S3 Super Mini
-# 23/12/2026     Bernard Chan    Ported from ESP32 S3 Super Mini to ESP32-S3 N16R8blic
+# 23/12/2026     Bernard Chan    Ported from ESP32 S3 Super Mini to ESP32-S3 N16R8
 # 30/12/2026     Bernard Chan    Added code for supporting 2 eyeballs using GC9A01
 #
-# Description: Boot script for Pico2WClaw on the ESP32-S3 Super Mini.
+# Description: Boot script for Pico2WClaw on the ESP32-S3 M16R8.
 #              Runs on power-up / reset. Connects to WiFi and starts
 #              the agent serial loop.
 #
@@ -275,6 +275,13 @@ def main():
         _eyeballs = None
 
     _start_eyeballs()
+    if _eyeballs is not None:
+        try:
+            import eyeballs
+            if not eyeballs.boot_startup_logo(8000):
+                print("[boot] startup logo not shown")
+        except Exception as e:
+            print("[boot] startup logo failed:", e)
 
     if getattr(config, "TELEGRAM_BOT_TOKEN", ""):
         try:

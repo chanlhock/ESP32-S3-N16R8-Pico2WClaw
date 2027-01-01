@@ -248,6 +248,14 @@ class Agent:
             print("[agent] ignoring unknown emotion:", name)
             return False
         self.emotion_status = name
+        try:
+            from display import show_bottom
+            centered = f"{name:^16}"
+            show_bottom("", str(centered.upper()),"","")
+            beep_success()
+        except Exception:
+            beep_error()
+            pass
         return True
 
     # ------------------------------------------------------------------

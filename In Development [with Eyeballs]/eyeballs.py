@@ -110,6 +110,19 @@ EMOTION_BLINK_S = {
 TRANSITION_MS = 800
 BLINK_MS = 240
 
+# Startup logo: boot_logo.bin is a 240x240 RGB565 image generated from
+# boot_logo_preview.jpg (the full logo, including its caption text), scaled to
+# fit entirely inside the r=112 eye circle.  It is shown for
+# STARTUP_LOGO_MS milliseconds by the eyeball thread, then the normal
+# expression takes over again.
+STARTUP_LOGO_MS = 4000
+STARTUP_LOGO_FILE = "boot_logo.bin"
+
+# Single running Eyeballs instance, so boot_startup_logo() can be called from
+# boot2.py after start_eyeballs() has created the thread.
+_ACTIVE_EYEBALLS = None
+_STARTUP_LOGO_BUF = None
+
 
 def ease_in_out(t):
     return t * t * (3.0 - 2.0 * t)
@@ -151,6 +164,8 @@ class Eyeballs:
         self._blink_dur_ms = BLINK_MS
         self._last_poll_ms = 0
         self._next_frame_ms = 0
+        self._logo_active = False
+        self._logo_until_ms = 0
 
         self._spi = None
         self._dc = None
@@ -286,6 +301,45 @@ class Eyeballs:
                        p["bot"], p["slant"], p["pupil"], self._theme)
         self._draw_eye(self._right, p["look_x"], p["look_y"], p["top"],
                        p["bot"], -p["slant"], p["pupil"], self._theme)
+
+    def _render_logo(self):
+        """Blit the pre-cropped startup logo to both panels."""
+        data = _get_startup_logo_buffer()
+        if data is None:
+            self._render_both()
+            return
+        if self._left is None or self._right is None:
+            return
+        self._left.blit_buffer(data, 0, 0, W, H)
+        self._right.blit_buffer(data, 0, 0, W, H)
+
+    def _render_logo_if_active(self):
+        """Render a logo frame if one is active.  True means a logo frame was
+        drawn and the caller should skip the normal emotion update for this
+        tick."""
+        if not self._logo_active:
+            return False
+        now = time.ticks_ms()
+        if time.ticks_diff(now, self._logo_until_ms) < 0:
+            self._render_logo()
+            return True
+        # Logo expired: drop back to the normal expression.
+        self._logo_active = False
+        self._render_both()
+        return False
+
+    def show_startup_logo(self, duration_ms=STARTUP_LOGO_MS):
+        """Ask the running eyeball thread to show the boot logo for a while.
+
+        Called from the main/Telegram thread; the SPI/display work stays in the
+        eyeball thread, so there is no bus contention.
+        """
+        if not self._enabled:
+            print("[eyeball] show_startup_logo(): eyeballs not enabled")
+            return False
+        self._logo_active = True
+        self._logo_until_ms = time.ticks_add(time.ticks_ms(), int(duration_ms))
+        return True
 
     # ------------------------------------------------------------------
     # Pose / emotion state (only touched by the eyeball thread)
@@ -454,15 +508,24 @@ class Eyeballs:
     def _run(self):
         self._alive = True
         try:
-            self._render_both()
+            if not self._render_logo_if_active():
+                self._render_both()
             self._last_poll_ms = time.ticks_ms()
             self._next_frame_ms = self._last_poll_ms
             frame_ms = max(20, int(1000 / self._fps))
             poll_ms = max(100, int(self._interval_s * 1000))
-            self._render_both()
 
             while self._running:
                 now = time.ticks_ms()
+                if self._render_logo_if_active():
+                    # Hold the logo at the frame cadence and skip emotion polls
+                    # until it expires.
+                    self._next_frame_ms = time.ticks_add(self._next_frame_ms, frame_ms)
+                    if time.ticks_diff(now, self._next_frame_ms) > 0:
+                        self._next_frame_ms = time.ticks_add(now, frame_ms)
+                    time.sleep_ms(20)
+                    continue
+
                 if time.ticks_diff(now, self._last_poll_ms) >= poll_ms:
                     emo = self._read_emotion()
                     if emo != self._emotion:
@@ -545,6 +608,7 @@ class Eyeballs:
         return True
 
     def stop(self, timeout_s=2.0):
+        global _ACTIVE_EYEBALLS
         if not self._enabled and not self._alive:
             return True
         self._running = False
@@ -557,7 +621,49 @@ class Eyeballs:
         print("[eyeball] stopped")
         self._enabled = False
         self._shutdown_hardware()
+        if _ACTIVE_EYEBALLS is self:
+            _ACTIVE_EYEBALLS = None
         return True
+
+
+def _get_startup_logo_buffer():
+    """Load boot_logo.bin once and return a 240x240 RGB565 buffer."""
+    global _STARTUP_LOGO_BUF
+    if _STARTUP_LOGO_BUF is not None:
+        return _STARTUP_LOGO_BUF
+    try:
+        f = open(STARTUP_LOGO_FILE, "rb")
+        try:
+            data = f.read()
+        finally:
+            f.close()
+    except Exception as e:
+        print("[eyeball] cannot load", STARTUP_LOGO_FILE, ":", e)
+        return None
+    if len(data) != W * H * 2:
+        print("[eyeball]", STARTUP_LOGO_FILE, "is", len(data),
+              "bytes; expected", W * H * 2)
+        return None
+    _STARTUP_LOGO_BUF = data
+    return _STARTUP_LOGO_BUF
+
+
+def boot_startup_logo(duration_ms=STARTUP_LOGO_MS):
+    """Show the startup logo on both eyes, then return to normal emotion.
+
+    Call this after start_eyeballs() has created the eyeball thread, for example
+    in boot2.py immediately after the agent/eyeballs are started.  The actual
+    SPI writes stay in the eyeball thread; this function only sets the logo
+    deadline.
+    """
+    eb = _ACTIVE_EYEBALLS
+    if eb is None:
+        print("[eyeball] boot_startup_logo(): eyeballs not started; "
+              "call start_eyeballs() first")
+        return False
+    if _get_startup_logo_buffer() is None:
+        return False
+    return eb.show_startup_logo(duration_ms)
 
 
 def start_eyeballs(agent=None, config=None, get_emotion=None):
@@ -565,6 +671,10 @@ def start_eyeballs(agent=None, config=None, get_emotion=None):
 
     Returns the Eyeballs instance on success, or None if disabled/failed.
     """
+    global _ACTIVE_EYEBALLS
+    if _ACTIVE_EYEBALLS is not None and _ACTIVE_EYEBALLS._enabled:
+        print("[eyeball] start_eyeballs(): already running; reusing instance")
+        return _ACTIVE_EYEBALLS
     if config is None:
         import config as _config
         config = _config
@@ -585,6 +695,8 @@ def start_eyeballs(agent=None, config=None, get_emotion=None):
         fps=getattr(config, "EYEBALL_FPS", 4),
         stack_bytes=getattr(config, "EYEBALL_STACK_BYTES", 24 * 1024),
     )
+    _ACTIVE_EYEBALLS = eyeballs
     if eyeballs.start():
         return eyeballs
+    _ACTIVE_EYEBALLS = None
     return None
